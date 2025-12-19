@@ -1,0 +1,5 @@
+{
+  "name": "HighlighterIQ",
+  "description": "Transform your PDF highlights into custom AI-generated quizzes. Simply upload your annotated PDF, and our AI will detect your highlights, circles, and notes to create tailored multiple-choice challenges.",
+  "requestFramePermissions": []
+}
