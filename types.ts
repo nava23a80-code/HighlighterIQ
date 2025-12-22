@@ -10,6 +10,15 @@ export enum QuizMode {
   TEST = 'test'  // Feedback at the end
 }
 
+export enum QuestionFormat {
+  STANDARD = 'standard',
+  ASSERTION_REASON = 'assertion_reason',
+  MATCH_LIST = 'match_list',
+  STATEMENT = 'statement',
+  MULTI_STATEMENT = 'multi_statement',
+  MIXTURE = 'mixture'
+}
+
 export type QuestionSource = 'highlights' | 'full';
 
 export interface Question {
@@ -39,6 +48,7 @@ export interface Quiz {
   questions: Question[];
   difficulty: Difficulty;
   mode: QuizMode;
+  format: QuestionFormat;
   score?: number;
   completed: boolean;
 }
@@ -60,6 +70,7 @@ export interface QuizAttempt {
   date: string;
   difficulty: Difficulty;
   mode: QuizMode;
+  format: QuestionFormat;
   answers: number[]; 
   questions: Question[]; // Preserved questions for retakes
 }

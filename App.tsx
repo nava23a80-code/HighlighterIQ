@@ -3,6 +3,7 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { 
   Difficulty, 
   QuizMode,
+  QuestionFormat,
   Question, 
   Quiz, 
   Bookmark, 
@@ -24,6 +25,23 @@ const App: React.FC = () => {
   const [loadingStep, setLoadingStep] = useState('');
   const [darkMode, setDarkMode] = useState(false);
   
+  // App Tour State
+  const [showTour, setShowTour] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+
+  const tourSteps = [
+    { title: "Welcome to HighlighterIQ", text: "This app turns your manual PDF highlights into custom quizzes using AI.", target: "home" },
+    { title: "My Library", text: "View all your uploaded PDFs here. You can pick specific pages to quiz on.", target: "library" },
+    { title: "Configuration", text: "Adjust difficulty, choose formats like 'Mixture', and set question counts in the sidebar.", target: "sidebar" },
+    { title: "Study History", text: "Track your progress and review past attempts in the History section.", target: "history" },
+    { title: "Bookmarks", text: "Save challenging questions to your focus list for targeted practice later.", target: "bookmarks" }
+  ];
+
+  const handleNextTour = () => {
+    if (tourStep < tourSteps.length - 1) setTourStep(tourStep + 1);
+    else setShowTour(false);
+  };
+
   // State for data
   const [documents, setDocuments] = useState<PDFDocument[]>([]);
   const [selectedDocument, setSelectedDocument] = useState<PDFDocument | null>(null);
@@ -69,7 +87,8 @@ const App: React.FC = () => {
   // Settings
   const [difficulty, setDifficulty] = useState<Difficulty>(Difficulty.MEDIUM);
   const [quizMode, setQuizMode] = useState<QuizMode>(QuizMode.QUIZ);
-  const [numQuestions, setNumQuestions] = useState(5);
+  const [questionFormat, setQuestionFormat] = useState<QuestionFormat>(QuestionFormat.STANDARD);
+  const [numQuestions, setNumQuestions] = useState<number | string>(5);
   const [targetPage, setTargetPage] = useState<string>("");
 
   // Review state
@@ -130,24 +149,66 @@ const App: React.FC = () => {
     return () => window.removeEventListener('click', handleClickOutside);
   }, [activeBookmarkMenu, deletionState, attemptDeletionState]);
 
+  const renderInlineChemicals = (text: string) => {
+    // Advanced chemical notation regex:
+    // 1. Charges like ^2+, ^-, ^3+
+    // 2. Numbers following letters or brackets as subscripts
+    // 3. Keep special characters
+    return text.split(/(\^[\d]*[+-])|([A-Z][a-z]?|\)|\])(\d+)/g).map((part, i) => {
+      if (!part) return null;
+      
+      // If it starts with ^, it's a charge (Superscript)
+      if (part.startsWith('^')) {
+        return <sup key={i} className="text-[0.75em] leading-none font-bold text-indigo-500" style={{ verticalAlign: 'super' }}>{part.substring(1)}</sup>;
+      }
+
+      // Handle common charge suffixes that might not have a caret
+      if (/^[\d]*[+-]$/.test(part) && i > 0) {
+        return <sup key={i} className="text-[0.75em] leading-none font-bold text-indigo-500" style={{ verticalAlign: 'super' }}>{part}</sup>;
+      }
+
+      // If it's a digit and preceded by a letter/bracket (Subscript)
+      if (/^\d+$/.test(part)) {
+        return <sub key={i} className="text-[0.75em] leading-none" style={{ verticalAlign: 'sub' }}>{part}</sub>;
+      }
+      
+      return <span key={i}>{part}</span>;
+    });
+  };
+
   const renderFormattedText = (text: string) => {
     if (!text) return null;
-    const parts = text.split(/(\d*[+-]|\d+)/g);
-    return parts.map((part, i) => {
-      if (!part) return null;
-      const prevPart = parts[i - 1] || "";
-      const prevChar = prevPart.slice(-1);
-      const isChemContext = /[a-zA-Z\)\]\d]/.test(prevChar);
+    const lines = text.split('\n');
+    return lines.map((line, lineIdx) => {
+      const trimmed = line.trim();
+      
+      // Detection for specific spacing/formatting based on starts
+      const isListItem = /^(\([A-E]\))|(\d+\. )/.test(trimmed);
+      const isStatementStart = /^(Statement|Assertion|Reason)/i.test(trimmed);
+      
+      // Spacing classes based on content
+      let spacingClass = "py-1";
+      if (trimmed === "" && lineIdx > 0) spacingClass = "h-4"; // Empty line height
+      if (isStatementStart || isListItem) spacingClass = "py-2";
 
-      if (isChemContext) {
-        if (/^(\d*[+-])$/.test(part)) {
-          return <sup key={i} className="text-[0.7em] leading-none ml-0.5" style={{ verticalAlign: 'super' }}>{part}</sup>;
-        }
-        if (/^\d+$/.test(part)) {
-          return <sub key={i} className="text-[0.7em] leading-none" style={{ verticalAlign: 'sub' }}>{part}</sub>;
-        }
+      // Match List row detection
+      const matchListRegex = /^(\([A-D]\).+)(\([IVX]+\).+)$/;
+      const match = trimmed.match(matchListRegex);
+
+      if (match) {
+        return (
+          <div key={lineIdx} className="grid grid-cols-2 gap-8 py-2 border-b border-slate-100 dark:border-slate-800 last:border-0 font-medium group hover:bg-indigo-50/50 dark:hover:bg-indigo-900/10 transition-colors px-2 rounded-lg">
+             <div className="flex items-start">{renderInlineChemicals(match[1].trim())}</div>
+             <div className="flex items-start text-indigo-500 dark:text-indigo-400 font-bold">{renderInlineChemicals(match[2].trim())}</div>
+          </div>
+        );
       }
-      return <span key={i}>{part}</span>;
+
+      return (
+        <div key={lineIdx} className={spacingClass}>
+          {renderInlineChemicals(line)}
+        </div>
+      );
     });
   };
 
@@ -206,9 +267,11 @@ const App: React.FC = () => {
     setLoadingStep(`AI is generating your quiz...`);
     setPreGenerationPreview(null);
     
+    const count = typeof numQuestions === 'string' ? (parseInt(numQuestions) || 5) : numQuestions;
+
     try {
       await new Promise(resolve => setTimeout(resolve, 100));
-      let questions = await generateQuizQuestions(doc.pageImages, difficulty, numQuestions, source, pageNum);
+      let questions = await generateQuizQuestions(doc.pageImages, difficulty, count, source, questionFormat, pageNum);
       
       if (questions.length === 0) {
         alert(source === 'highlights' ? "No manual marks found on those pages." : "Unable to generate questions.");
@@ -231,6 +294,7 @@ const App: React.FC = () => {
         questions: correctedQuestions,
         difficulty,
         mode: quizMode,
+        format: questionFormat,
         completed: false
       };
       
@@ -307,6 +371,7 @@ const App: React.FC = () => {
       date: new Date().toLocaleString(),
       difficulty: currentQuiz.difficulty,
       mode: currentQuiz.mode,
+      format: currentQuiz.format,
       answers: [...userAnswers],
       questions: JSON.parse(JSON.stringify(currentQuiz.questions))
     };
@@ -329,6 +394,7 @@ const App: React.FC = () => {
       questions: attempt.questions,
       difficulty: attempt.difficulty,
       mode: attempt.mode,
+      format: attempt.format,
       completed: false
     };
     setCurrentQuiz(newQuiz);
@@ -347,7 +413,7 @@ const App: React.FC = () => {
       setBookmarks(prev => [{
         id: Date.now().toString(),
         question,
-        quizTitle: currentQuiz?.title || 'Study Session',
+        quizTitle: currentQuiz?.title || reviewAttempt?.title || 'Study Session',
         savedAt: new Date().toLocaleDateString()
       }, ...prev]);
     }
@@ -401,7 +467,7 @@ const App: React.FC = () => {
     <div className={`flex flex-col md:flex-row h-screen overflow-hidden ${darkMode ? 'dark bg-slate-900' : 'bg-slate-50'}`}>
       
       {/* Sidebar */}
-      <nav className={`w-full md:w-64 ${darkMode ? 'bg-slate-950' : 'bg-indigo-950'} text-white flex flex-col p-6 space-y-8 relative z-20 shadow-2xl`}>
+      <nav id="sidebar" className={`w-full md:w-64 ${darkMode ? 'bg-slate-950' : 'bg-indigo-950'} text-white flex flex-col p-6 space-y-8 relative z-20 shadow-2xl overflow-y-auto`}>
         <div className="flex items-center space-x-3 cursor-pointer" onClick={() => setView('home')}>
           <div className="p-2 bg-indigo-500 rounded-lg shadow-lg"><ICONS.BookOpen className="w-6 h-6 text-white" /></div>
           <h1 className="text-xl font-bold tracking-tight">HighlighterIQ</h1>
@@ -419,29 +485,56 @@ const App: React.FC = () => {
           </div>
           <div className="flex flex-col space-y-4">
             <h3 className="text-xs uppercase font-bold text-indigo-400 tracking-widest">Config</h3>
-            <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)} className="w-full bg-indigo-900 text-white text-sm p-2 rounded border border-indigo-800 outline-none">
-              <option value={Difficulty.EASY}>Easy</option><option value={Difficulty.MEDIUM}>Medium</option><option value={Difficulty.HARD}>Hard</option>
-            </select>
-            <div className="flex bg-indigo-900 p-1 rounded-lg border border-indigo-800">
-              <button onClick={() => setQuizMode(QuizMode.QUIZ)} className={`flex-1 text-[10px] font-black uppercase py-2 rounded-md transition-all ${quizMode === QuizMode.QUIZ ? 'bg-indigo-600 shadow-md' : 'text-indigo-400'}`}>Quiz</button>
-              <button onClick={() => setQuizMode(QuizMode.TEST)} className={`flex-1 text-[10px] font-black uppercase py-2 rounded-md transition-all ${quizMode === QuizMode.TEST ? 'bg-indigo-600 shadow-md' : 'text-indigo-400'}`}>Test</button>
+            
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-indigo-400">Difficulty</label>
+              <select value={difficulty} onChange={(e) => setDifficulty(e.target.value as Difficulty)} className="w-full bg-indigo-900 text-white text-sm p-2 rounded border border-indigo-800 outline-none">
+                <option value={Difficulty.EASY}>Easy</option>
+                <option value={Difficulty.MEDIUM}>Medium</option>
+                <option value={Difficulty.HARD}>Hard</option>
+              </select>
             </div>
+
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold text-indigo-400">Question Format</label>
+              <select value={questionFormat} onChange={(e) => setQuestionFormat(e.target.value as QuestionFormat)} className="w-full bg-indigo-900 text-white text-sm p-2 rounded border border-indigo-800 outline-none">
+                <option value={QuestionFormat.STANDARD}>Standard MCQ</option>
+                <option value={QuestionFormat.ASSERTION_REASON}>Assertion-Reason</option>
+                <option value={QuestionFormat.MATCH_LIST}>Match List</option>
+                <option value={QuestionFormat.STATEMENT}>Statement I & II</option>
+                <option value={QuestionFormat.MULTI_STATEMENT}>Multi-Statement Evaluation</option>
+                <option value={QuestionFormat.MIXTURE}>Mixture (Random All)</option>
+              </select>
+            </div>
+
             <div className="space-y-1">
               <label className="text-[10px] font-bold text-indigo-400">Question Count</label>
               <input 
-                type="number" 
-                min="1" 
-                max="100" 
+                type="text"
                 value={numQuestions} 
-                onChange={(e) => setNumQuestions(parseInt(e.target.value) || 1)} 
+                onChange={(e) => setNumQuestions(e.target.value)} 
                 className="w-full bg-indigo-900 text-white text-sm p-2 rounded border border-indigo-800 outline-none" 
               />
+            </div>
+            
+            <div className="flex bg-indigo-900 p-1 rounded-lg border border-indigo-800">
+              <button onClick={() => setQuizMode(QuizMode.QUIZ)} className={`flex-1 text-[10px] font-black uppercase py-2 rounded-md transition-all ${quizMode === QuizMode.QUIZ ? 'bg-indigo-600 shadow-md' : 'text-indigo-400'}`}>Quiz</button>
+              <button onClick={() => setQuizMode(QuizMode.TEST)} className={`flex-1 text-[10px] font-black uppercase py-2 rounded-md transition-all ${quizMode === QuizMode.TEST ? 'bg-indigo-600 shadow-md' : 'text-indigo-400'}`}>Test</button>
             </div>
           </div>
         </div>
       </nav>
 
       <main className={`flex-1 overflow-y-auto relative p-4 md:p-10 transition-colors duration-300 ${darkMode ? 'bg-slate-900 text-white' : 'bg-slate-50 text-slate-900'}`}>
+        
+        {/* App Tour Button */}
+        <div className="absolute top-6 right-6 z-30">
+          <button onClick={() => { setTourStep(0); setShowTour(true); }} className={`flex items-center space-x-2 px-4 py-2 rounded-full font-bold shadow-lg transition-all ${darkMode ? 'bg-indigo-600 text-white hover:bg-indigo-700' : 'bg-white text-indigo-600 border border-indigo-100 hover:bg-slate-50'}`}>
+            <ICONS.Info className="w-4 h-4" />
+            <span>App Tour</span>
+          </button>
+        </div>
+
         {loading && (
           <div className={`absolute inset-0 z-50 flex flex-col items-center justify-center space-y-6 text-center px-6 ${darkMode ? 'bg-slate-900/95' : 'bg-white/95'}`}>
             <div className="w-20 h-20 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin"></div>
@@ -449,9 +542,8 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Home View */}
         {view === 'home' && (
-          <div className="max-w-4xl mx-auto space-y-12 py-10 animate-in fade-in slide-in-from-bottom-4 duration-700 text-center">
+          <div id="home" className="max-w-4xl mx-auto space-y-12 py-10 animate-in fade-in slide-in-from-bottom-4 duration-700 text-center">
             <span className={`px-4 py-1.5 rounded-full text-sm font-bold tracking-wide uppercase ${darkMode ? 'bg-indigo-900/50 text-indigo-300' : 'bg-indigo-100 text-indigo-700'}`}>AI Highlighter Detection</span>
             <h1 className="text-6xl font-black tracking-tight leading-tight">Study Your <br/><span className="text-indigo-600">Actual Highlights.</span></h1>
             <p className="text-xl max-w-2xl mx-auto opacity-70">Import a PDF with manual highlights or markings. HighlighterIQ identifies your focus areas and generates a custom quiz.</p>
@@ -462,9 +554,8 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Library View */}
         {view === 'library' && (
-          <div className="max-w-5xl mx-auto space-y-8 animate-in fade-in duration-500">
+          <div id="library" className="max-w-5xl mx-auto space-y-8 animate-in fade-in duration-500">
             <h2 className="text-4xl font-black">Your Documents</h2>
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {documents.map((doc) => {
@@ -495,9 +586,8 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* History View with Sorting and 3-step deletion */}
         {view === 'history' && (
-          <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
+          <div id="history" className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
             <div className="flex flex-col sm:flex-row sm:justify-between sm:items-center gap-4">
               <h2 className="text-4xl font-black">History</h2>
               <div className="flex items-center space-x-2">
@@ -516,27 +606,16 @@ const App: React.FC = () => {
               {sortedAttempts.map((attempt) => {
                 const isBeingDeleted = attemptDeletionState.id === attempt.id;
                 return (
-                  <div 
-                    key={attempt.id} 
-                    className={`attempt-card-${attempt.id} p-8 rounded-3xl border flex items-center justify-between transition-all relative ${darkMode ? 'bg-slate-800 border-slate-800 hover:border-slate-700' : 'bg-white border-slate-100 shadow-sm hover:shadow-xl'}`}
-                  >
+                  <div key={attempt.id} className={`attempt-card-${attempt.id} p-8 rounded-3xl border flex items-center justify-between transition-all relative ${darkMode ? 'bg-slate-800 border-slate-800 hover:border-slate-700' : 'bg-white border-slate-100 shadow-sm hover:shadow-xl'}`}>
                     <div className="flex items-center space-x-6">
                       <div className={`w-16 h-16 rounded-2xl flex flex-col items-center justify-center text-white shadow-lg ${attempt.score / attempt.totalQuestions >= 0.8 ? 'bg-green-500' : attempt.score / attempt.totalQuestions >= 0.5 ? 'bg-amber-500' : 'bg-red-500'}`}>
                         <span className="text-2xl font-black">{attempt.score}</span>
                         <span className="text-[10px] font-bold opacity-70">/ {attempt.totalQuestions}</span>
                       </div>
-                      <div>
-                        <h4 className="text-xl font-black truncate max-w-[200px] sm:max-w-[400px]">{attempt.title}</h4>
-                        <div className="text-xs text-slate-400 font-bold">{attempt.date}</div>
-                      </div>
+                      <div><h4 className="text-xl font-black truncate max-w-[200px] sm:max-w-[400px]">{attempt.title}</h4><div className="text-xs text-slate-400 font-bold">{attempt.date}</div></div>
                     </div>
                     <div className="flex items-center space-x-3">
-                      <button 
-                        onClick={(e) => handleAttemptDeleteStep(attempt.id, e)} 
-                        className={`p-3 transition-all rounded-xl font-black text-[10px] uppercase flex items-center justify-center min-w-[50px] ${isBeingDeleted ? (attemptDeletionState.step === 1 ? 'bg-amber-100 text-amber-700 px-4' : 'bg-red-500 text-white px-4') : 'text-slate-400 hover:text-red-500 hover:bg-red-50/10'}`}
-                      >
-                        {isBeingDeleted ? (attemptDeletionState.step === 1 ? 'Sure?' : 'CONFIRM?') : <ICONS.Trash className="w-5 h-5" />}
-                      </button>
+                      <button onClick={(e) => handleAttemptDeleteStep(attempt.id, e)} className={`p-3 transition-all rounded-xl font-black text-[10px] uppercase flex items-center justify-center min-w-[50px] ${isBeingDeleted ? (attemptDeletionState.step === 1 ? 'bg-amber-100 text-amber-700 px-4' : 'bg-red-500 text-white px-4') : 'text-slate-400 hover:text-red-500'}`}><ICONS.Trash className="w-5 h-5" /></button>
                       <button onClick={() => startReview(attempt)} className="px-6 py-3 border-2 border-indigo-100 text-indigo-600 rounded-2xl font-black transition-all hidden sm:block">Review</button>
                       <button onClick={() => retakeAttempt(attempt)} className="px-6 py-3 bg-indigo-600 text-white rounded-2xl font-black shadow-lg hover:bg-indigo-700">Retake</button>
                     </div>
@@ -548,7 +627,6 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Quiz View */}
         {view === 'quiz' && currentQuiz && (
           <div className="max-w-3xl mx-auto py-6 animate-in fade-in duration-500">
             <div className="mb-8 flex justify-between items-end">
@@ -560,31 +638,12 @@ const App: React.FC = () => {
                 <div className={`rounded-[2.5rem] shadow-2xl p-10 border relative overflow-hidden transition-colors ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
                   <div className="relative z-10">
                     <div className="absolute -top-2 -right-2 flex space-x-2">
-                      <button 
-                        onClick={() => openCorrectionModal(currentQuiz.questions[activeQuestionIndex])} 
-                        className={`p-3 rounded-2xl border transition-all ${darkMode ? 'bg-slate-700 text-slate-400 border-slate-600' : 'bg-white text-slate-300 border-slate-100 hover:text-indigo-600'}`}
-                        title="Modify Key"
-                      >
-                        <ICONS.MoreVertical className="w-5 h-5" />
-                      </button>
+                      <button onClick={() => openCorrectionModal(currentQuiz.questions[activeQuestionIndex])} className={`p-3 rounded-2xl border transition-all ${darkMode ? 'bg-slate-700 text-slate-400 border-slate-600' : 'bg-white text-slate-300 border-slate-100 hover:text-indigo-600'}`} title="Modify Key"><ICONS.MoreVertical className="w-5 h-5" /></button>
                       <button onClick={() => toggleBookmark(currentQuiz.questions[activeQuestionIndex])} className={`p-3 rounded-2xl border transition-all ${isBookmarked(currentQuiz.questions[activeQuestionIndex].id) ? 'bg-indigo-600 text-white border-indigo-600' : (darkMode ? 'bg-slate-700 text-slate-400 border-slate-600' : 'bg-white text-slate-300 border-slate-100')}`}><ICONS.Bookmark className="w-5 h-5" fill={isBookmarked(currentQuiz.questions[activeQuestionIndex].id) ? "currentColor" : "none"} /></button>
                     </div>
                     <div className="mb-4 flex space-x-3 items-center">
                       <span className="font-black text-[10px] uppercase tracking-widest px-3 py-1 rounded-full bg-indigo-600/10 text-indigo-500">Page {currentQuiz.questions[activeQuestionIndex].pageNumber}</span>
-                      <button 
-                        onClick={() => {
-                          const q = currentQuiz.questions[activeQuestionIndex];
-                          setShowSourceSnippet({ 
-                            text: q.contextSnippet, 
-                            pageNumber: q.pageNumber, 
-                            docId: currentQuiz.documentId 
-                          });
-                        }} 
-                        className={`text-[10px] font-black uppercase px-3 py-1 rounded-full flex items-center ${darkMode ? 'bg-slate-700 hover:bg-slate-600' : 'bg-slate-100 hover:bg-slate-200'}`}
-                      >
-                        <ICONS.Info className="w-3 h-3 mr-1" />
-                        View Source
-                      </button>
+                      <button onClick={() => { const q = currentQuiz.questions[activeQuestionIndex]; setShowSourceSnippet({ text: q.contextSnippet, pageNumber: q.pageNumber, docId: currentQuiz.documentId }); }} className={`text-[10px] font-black uppercase px-3 py-1 rounded-full flex items-center ${darkMode ? 'bg-slate-700 hover:bg-slate-600' : 'bg-slate-100 hover:bg-slate-200'}`}><ICONS.Info className="w-3 h-3 mr-1" />View Source</button>
                     </div>
                     <h3 className="text-2xl font-black mb-10 leading-snug">{renderFormattedText(currentQuiz.questions[activeQuestionIndex].question)}</h3>
                     <div className="grid gap-4">
@@ -609,7 +668,6 @@ const App: React.FC = () => {
                     {currentQuiz.mode === QuizMode.QUIZ && userAnswers[activeQuestionIndex] !== -1 && (
                       <div className="mt-8 animate-in slide-in-from-top-4">
                         <div className="bg-slate-950 text-white p-8 rounded-[2rem] relative overflow-hidden">
-                          <div className="absolute top-0 right-0 w-32 h-32 bg-white/5 rounded-full -mr-10 -mt-10"></div>
                           <h5 className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-3 flex items-center"><ICONS.BookOpen className="w-3 h-3 mr-2" />Explanation</h5>
                           <p className="text-slate-300 text-lg font-medium italic leading-relaxed">{renderFormattedText(currentQuiz.questions[activeQuestionIndex].explanation)}</p>
                         </div>
@@ -636,11 +694,10 @@ const App: React.FC = () => {
           </div>
         )}
 
-        {/* Review View */}
         {view === 'review' && reviewAttempt && (
           <div className="max-w-4xl mx-auto py-6 animate-in fade-in duration-500 pb-24">
             <div className="flex justify-between items-center mb-10">
-              <h2 className="text-4xl font-black">Quiz Review</h2>
+              <h2 className="text-4xl font-black">{reviewAttempt.mode === QuizMode.TEST ? 'Test Review' : 'Quiz Review'}</h2>
               <button onClick={() => setView('history')} className="text-indigo-600 font-bold flex items-center">← Back to History</button>
             </div>
             <div className="space-y-12">
@@ -649,39 +706,25 @@ const App: React.FC = () => {
                 const isUserCorrect = q.correctAnswerIndices.includes(userAns);
                 return (
                   <div key={qIdx} className={`rounded-[2.5rem] shadow-xl p-10 border transition-colors ${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'}`}>
-                    <div className="flex items-center space-x-3 mb-6">
-                      <span className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-white ${isUserCorrect ? 'bg-green-500' : 'bg-red-500'}`}>
-                        {qIdx + 1}
-                      </span>
-                      <span className="font-bold opacity-50">Page {q.pageNumber}</span>
+                    <div className="flex items-center justify-between mb-6">
+                      <div className="flex items-center space-x-3">
+                        <span className={`w-10 h-10 rounded-xl flex items-center justify-center font-black text-white ${isUserCorrect ? 'bg-green-500' : 'bg-red-500'}`}>{qIdx + 1}</span>
+                        <span className="font-bold opacity-50">Page {q.pageNumber}</span>
+                      </div>
+                      {/* Bookmark Button specifically added for review section */}
+                      <button onClick={() => toggleBookmark(q)} className={`p-3 rounded-2xl border transition-all ${isBookmarked(q.id) ? 'bg-indigo-600 text-white border-indigo-600' : (darkMode ? 'bg-slate-700 text-slate-400 border-slate-600' : 'bg-white text-slate-300 border-slate-100')}`}><ICONS.Bookmark className="w-5 h-5" fill={isBookmarked(q.id) ? "currentColor" : "none"} /></button>
                     </div>
                     <h3 className="text-2xl font-black mb-8 leading-tight">{renderFormattedText(q.question)}</h3>
                     <div className="grid gap-4 mb-8">
                       {q.options.map((opt, optIdx) => {
                         const isCorrect = q.correctAnswerIndices.includes(optIdx);
                         const isSelected = userAns === optIdx;
-                        let borderStyle = darkMode ? 'border-slate-700' : 'border-slate-100';
-                        let bgStyle = darkMode ? 'bg-slate-900/50' : 'bg-slate-50/50';
-                        let textStyle = '';
-
-                        if (isCorrect) {
-                          borderStyle = 'border-green-500';
-                          bgStyle = 'bg-green-500/10';
-                          textStyle = 'text-green-500 font-bold';
-                        } else if (isSelected && !isCorrect) {
-                          borderStyle = 'border-red-500';
-                          bgStyle = 'bg-red-500/10';
-                          textStyle = 'text-red-500 font-bold';
-                        }
-
+                        let bS = darkMode ? 'border-slate-700 bg-slate-900/50' : 'border-slate-100 bg-slate-50/50';
+                        if (isCorrect) bS = 'border-green-500 bg-green-500/10 text-green-500 font-bold';
+                        else if (isSelected) bS = 'border-red-500 bg-red-500/10 text-red-500 font-bold';
                         return (
-                          <div key={optIdx} className={`p-5 rounded-2xl border-2 flex items-center justify-between ${borderStyle} ${bgStyle} ${textStyle}`}>
-                            <div className="flex items-center space-x-4">
-                              <span className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black ${isSelected ? 'bg-indigo-600 text-white' : (darkMode ? 'bg-slate-800' : 'bg-slate-200')}`}>
-                                {String.fromCharCode(65 + optIdx)}
-                              </span>
-                              <span>{renderFormattedText(opt)}</span>
-                            </div>
+                          <div key={optIdx} className={`p-5 rounded-2xl border-2 flex items-center justify-between ${bS}`}>
+                            <div className="flex items-center space-x-4"><span className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black ${isSelected ? 'bg-indigo-600 text-white' : (darkMode ? 'bg-slate-800' : 'bg-slate-200')}`}>{String.fromCharCode(65 + optIdx)}</span><span>{renderFormattedText(opt)}</span></div>
                             {isCorrect && <ICONS.CheckCircle className="w-5 h-5" />}
                             {isSelected && !isCorrect && <ICONS.XCircle className="w-5 h-5" />}
                           </div>
@@ -691,36 +734,20 @@ const App: React.FC = () => {
                     <div className="bg-slate-900 text-white p-8 rounded-[1.5rem] relative overflow-hidden">
                       <h5 className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-3">Explanation</h5>
                       <p className="text-slate-300 italic">{renderFormattedText(q.explanation)}</p>
-                      
-                      {/* Visual Context from PDF */}
                       <div className="mt-4 mb-4 rounded-xl overflow-hidden border border-white/10">
-                        {(() => {
-                          const doc = documents.find(d => d.id === reviewAttempt.documentId);
-                          const img = doc?.pageImages[q.pageNumber - 1];
-                          return img ? <img src={img} alt="Visual Reference" className="w-full h-auto opacity-90" /> : null;
-                        })()}
+                        {(() => { const doc = documents.find(d => d.id === reviewAttempt.documentId); const img = doc?.pageImages[q.pageNumber - 1]; return img ? <img src={img} alt="Visual Reference" className="w-full h-auto opacity-90" /> : null; })()}
                       </div>
-
-                      {q.contextSnippet && (
-                        <div className="mt-4 pt-4 border-t border-white/5">
-                          <h5 className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-2">From Source</h5>
-                          <p className="text-slate-400 text-sm">"...{q.contextSnippet}..."</p>
-                        </div>
-                      )}
                     </div>
                   </div>
                 );
               })}
             </div>
-            <div className="fixed bottom-8 left-1/2 -translate-x-1/2 flex space-x-4 z-40">
-              <button onClick={() => retakeAttempt(reviewAttempt)} className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black shadow-2xl">Retake This Quiz</button>
-            </div>
+            <div className="fixed bottom-8 left-1/2 -translate-x-1/2 flex space-x-4 z-40"><button onClick={() => retakeAttempt(reviewAttempt)} className="px-8 py-4 bg-indigo-600 text-white rounded-2xl font-black shadow-2xl">Retake This Quiz</button></div>
           </div>
         )}
 
-        {/* Bookmarks View */}
         {view === 'bookmarks' && (
-          <div className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
+          <div id="bookmarks" className="max-w-4xl mx-auto space-y-8 animate-in fade-in duration-500">
             <h2 className="text-4xl font-black">Focus List</h2>
             <div className="grid gap-4">
               {bookmarks.map((b) => (
@@ -746,126 +773,67 @@ const App: React.FC = () => {
 
       </main>
 
-      {/* Page Preview Modal */}
+      {/* App Tour Overlay */}
+      {showTour && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center p-6 bg-slate-950/60 backdrop-blur-md">
+          <div className={`w-full max-w-md p-8 rounded-[3rem] shadow-2xl animate-in zoom-in-95 ${darkMode ? 'bg-slate-800 border border-slate-700' : 'bg-white border border-slate-100'}`}>
+            <div className="flex justify-between items-center mb-6">
+              <span className="bg-indigo-600/10 text-indigo-600 px-4 py-1.5 rounded-full text-xs font-black uppercase tracking-widest">App Tour ({tourStep + 1}/{tourSteps.length})</span>
+              <button onClick={() => setShowTour(false)} className="p-2 text-slate-400 hover:text-red-500 transition-colors"><ICONS.XCircle className="w-6 h-6" /></button>
+            </div>
+            <h3 className="text-2xl font-black mb-4">{tourSteps[tourStep].title}</h3>
+            <p className="text-slate-500 mb-8 leading-relaxed font-medium">{tourSteps[tourStep].text}</p>
+            <div className="flex space-x-3">
+              <button onClick={() => setShowTour(false)} className={`flex-1 py-4 font-bold ${darkMode ? 'text-slate-400 hover:text-slate-300' : 'text-slate-400 hover:text-slate-600'}`}>Skip</button>
+              <button onClick={handleNextTour} className="flex-[2] py-4 bg-indigo-600 text-white rounded-2xl font-black shadow-xl hover:bg-indigo-700 transition-all">{tourStep < tourSteps.length - 1 ? 'Next Step' : 'Get Started'}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modals */}
       {preGenerationPreview && selectedDocument && (
         <div className="fixed inset-0 bg-black/80 backdrop-blur-md z-[120] flex items-center justify-center p-6">
           <div className={`${darkMode ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-100'} border w-full max-w-4xl rounded-[2.5rem] p-8 shadow-2xl animate-in zoom-in-95 flex flex-col max-h-[90vh]`}>
-            <div className="flex justify-between items-center mb-6">
-              <h3 className="text-2xl font-black tracking-tight">Preview: Page {preGenerationPreview.pageNum}</h3>
-              <button onClick={() => setPreGenerationPreview(null)} className="p-2 text-slate-400 hover:text-red-500 transition-colors"><ICONS.XCircle className="w-7 h-7" /></button>
-            </div>
-            <div className="flex-1 overflow-auto rounded-3xl border border-slate-700/20 bg-slate-100 dark:bg-slate-900 flex justify-center p-4 mb-8">
-              <img src={preGenerationPreview.image} alt="Target Page Preview" className="max-w-full h-auto object-contain shadow-2xl rounded-lg" />
-            </div>
-            <div className="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-4">
-              <button onClick={() => setPreGenerationPreview(null)} className={`flex-1 px-8 py-5 rounded-2xl font-bold ${darkMode ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Cancel</button>
-              <button onClick={() => executeQuizGeneration(selectedDocument, preGenerationPreview.source, preGenerationPreview.pageNum)} className="flex-1 bg-indigo-600 text-white px-8 py-5 rounded-2xl font-black shadow-lg hover:bg-indigo-700 transition-all">Generate Questions</button>
-            </div>
+            <div className="flex justify-between items-center mb-6"><h3 className="text-2xl font-black tracking-tight">Preview: Page {preGenerationPreview.pageNum}</h3><button onClick={() => setPreGenerationPreview(null)} className="p-2 text-slate-400 hover:text-red-500 transition-colors"><ICONS.XCircle className="w-7 h-7" /></button></div>
+            <div className="flex-1 overflow-auto rounded-3xl border border-slate-700/20 bg-slate-100 dark:bg-slate-900 flex justify-center p-4 mb-8"><img src={preGenerationPreview.image} alt="Target Page Preview" className="max-w-full h-auto object-contain shadow-2xl rounded-lg" /></div>
+            <div className="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-4"><button onClick={() => setPreGenerationPreview(null)} className={`flex-1 px-8 py-5 rounded-2xl font-bold ${darkMode ? 'bg-slate-700 text-slate-300 hover:bg-slate-600' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>Cancel</button><button onClick={() => executeQuizGeneration(selectedDocument, preGenerationPreview.source, preGenerationPreview.pageNum)} className="flex-1 bg-indigo-600 text-white px-8 py-5 rounded-2xl font-black shadow-lg hover:bg-indigo-700 transition-all">Generate Questions</button></div>
           </div>
         </div>
       )}
 
-      {/* Source Snippet Modal */}
       {showSourceSnippet && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[110] flex items-center justify-center p-6" onClick={() => setShowSourceSnippet(null)}>
           <div className={`${darkMode ? 'bg-slate-800' : 'bg-white'} w-full max-w-2xl rounded-[2.5rem] p-10 shadow-2xl animate-in zoom-in-95`} onClick={(e) => e.stopPropagation()}>
-            <div className="flex justify-between items-center mb-6">
-              <h3 className={`text-2xl font-black tracking-tight flex items-center`}>
-                <ICONS.Info className="w-6 h-6 mr-2 text-indigo-500" />
-                Question Source (Page {showSourceSnippet.pageNumber})
-              </h3>
-              <button onClick={() => setShowSourceSnippet(null)} className="p-2 text-slate-400 hover:text-red-500 transition-colors">
-                <ICONS.XCircle className="w-6 h-6" />
-              </button>
-            </div>
-            
-            <div className="mb-6 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 max-h-80 overflow-y-auto bg-slate-100 dark:bg-slate-900 flex items-start justify-center">
-              {(() => {
-                const doc = documents.find(d => d.id === showSourceSnippet.docId);
-                const img = doc?.pageImages[showSourceSnippet.pageNumber - 1];
-                return img ? <img src={img} alt="Source context" className="w-full h-auto shadow-sm" /> : null;
-              })()}
-            </div>
-
-            <div className={`${darkMode ? 'bg-slate-900 text-slate-300' : 'bg-indigo-50 text-indigo-900'} p-8 rounded-3xl italic border-l-8 border-indigo-500 text-lg leading-relaxed`}>
-              "...{showSourceSnippet.text}..."
-            </div>
+            <div className="flex justify-between items-center mb-6"><h3 className="text-2xl font-black tracking-tight flex items-center"><ICONS.Info className="w-6 h-6 mr-2 text-indigo-500" />Question Source (Page {showSourceSnippet.pageNumber})</h3><button onClick={() => setShowSourceSnippet(null)} className="p-2 text-slate-400 hover:text-red-500 transition-colors"><ICONS.XCircle className="w-6 h-6" /></button></div>
+            <div className="mb-6 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-700 max-h-80 overflow-y-auto bg-slate-100 dark:bg-slate-900 flex items-start justify-center">{(() => { const doc = documents.find(d => d.id === showSourceSnippet.docId); const img = doc?.pageImages[showSourceSnippet.pageNumber - 1]; return img ? <img src={img} alt="Source context" className="w-full h-auto shadow-sm" /> : null; })()}</div>
+            <div className={`${darkMode ? 'bg-slate-900 text-slate-300' : 'bg-indigo-50 text-indigo-900'} p-8 rounded-3xl italic border-l-8 border-indigo-500 text-lg leading-relaxed`}>"...{showSourceSnippet.text}..."</div>
           </div>
         </div>
       )}
 
-      {/* Correction Modal */}
       {editingQuestion && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[150] flex items-center justify-center p-6" onClick={() => setEditingQuestion(null)}>
           <div className={`${darkMode ? 'bg-slate-800' : 'bg-white'} w-full max-w-xl rounded-[2.5rem] p-10 shadow-2xl animate-in zoom-in-95`} onClick={(e) => e.stopPropagation()}>
             <h3 className="text-2xl font-black mb-6">Modify Answer Key</h3>
-            <p className="mb-6 opacity-60 text-sm">Select the correct options for this question. This will update the quiz locally.</p>
-            <div className="space-y-3 mb-8">
-              {editingQuestion.options.map((opt, idx) => (
-                <button 
-                  key={idx}
-                  onClick={() => {
-                    setTempCorrectIndices(prev => 
-                      prev.includes(idx) ? prev.filter(i => i !== idx) : [...prev, idx]
-                    );
-                  }}
-                  className={`w-full text-left p-4 rounded-xl border-2 transition-all flex items-center space-x-4 ${
-                    tempCorrectIndices.includes(idx) 
-                      ? 'border-indigo-600 bg-indigo-500/10' 
-                      : (darkMode ? 'border-slate-700 bg-slate-900' : 'border-slate-100 bg-slate-50')
-                  }`}
-                >
-                  <div className={`w-6 h-6 rounded flex items-center justify-center border ${tempCorrectIndices.includes(idx) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-400'}`}>
-                    {tempCorrectIndices.includes(idx) && <ICONS.CheckCircle className="w-4 h-4" />}
-                  </div>
-                  <span className="text-sm font-medium">{renderFormattedText(opt)}</span>
-                </button>
-              ))}
-            </div>
-            <div className="flex space-x-3">
-              <button onClick={() => setEditingQuestion(null)} className="flex-1 py-3 font-bold opacity-50 hover:opacity-100 transition-opacity">Cancel</button>
-              <button onClick={finalizeCorrection} className="flex-1 py-4 bg-indigo-600 text-white rounded-2xl font-black shadow-xl hover:bg-indigo-700 transition-all">Save Key</button>
-            </div>
+            <div className="space-y-3 mb-8">{editingQuestion.options.map((opt, idx) => (<button key={idx} onClick={() => { setTempCorrectIndices(prev => prev.includes(idx) ? prev.filter(i => i !== idx) : [...prev, idx]); }} className={`w-full text-left p-4 rounded-xl border-2 transition-all flex items-center space-x-4 ${tempCorrectIndices.includes(idx) ? 'border-indigo-600 bg-indigo-500/10' : (darkMode ? 'border-slate-700 bg-slate-900' : 'border-slate-100 bg-slate-50')}`}><div className={`w-6 h-6 rounded flex items-center justify-center border ${tempCorrectIndices.includes(idx) ? 'bg-indigo-600 border-indigo-600 text-white' : 'border-slate-400'}`}>{tempCorrectIndices.includes(idx) && <ICONS.CheckCircle className="w-4 h-4" />}</div><span className="text-sm font-medium">{renderFormattedText(opt)}</span></button>))}</div>
+            <div className="flex space-x-3"><button onClick={() => setEditingQuestion(null)} className="flex-1 py-3 font-bold opacity-50 hover:opacity-100 transition-opacity">Cancel</button><button onClick={finalizeCorrection} className="flex-1 py-4 bg-indigo-600 text-white rounded-2xl font-black shadow-xl hover:bg-indigo-700 transition-all">Save Key</button></div>
           </div>
         </div>
       )}
 
-      {/* Bookmark Practice Modal */}
       {practicingBookmark && (
         <div className="fixed inset-0 bg-black/60 backdrop-blur-sm z-[105] flex items-center justify-center p-6" onClick={() => {setPracticingBookmark(null); setPracticeAnswer(null);}}>
           <div className={`${darkMode ? 'bg-slate-800' : 'bg-white'} w-full max-w-2xl rounded-[3rem] p-10 shadow-2xl animate-in zoom-in-95 overflow-y-auto max-h-[90vh]`} onClick={(e) => e.stopPropagation()}>
             <div className="flex justify-between items-center mb-8">
-              <span className={`text-[10px] font-black uppercase tracking-widest ${darkMode ? 'bg-slate-700 text-slate-300' : 'bg-indigo-100 text-indigo-700'} px-4 py-1.5 rounded-full`}>Practice Session</span>
+              <span className={`text-[10px] font-black uppercase tracking-widest ${darkMode ? 'bg-slate-700 text-slate-300' : 'bg-indigo-100 text-indigo-700'} px-4 py-1.5 rounded-full`}>
+                Practice Session • Page {practicingBookmark.question.pageNumber}
+              </span>
               <button onClick={() => {setPracticingBookmark(null); setPracticeAnswer(null);}} className="p-2 text-slate-400 hover:text-red-500 transition-colors"><ICONS.XCircle className="w-6 h-6" /></button>
             </div>
             <h4 className={`text-2xl font-black mb-8 leading-tight`}>{renderFormattedText(practicingBookmark.question.question)}</h4>
-            <div className="space-y-4">
-              {practicingBookmark.question.options.map((opt, i) => {
-                const isSelected = practiceAnswer === i;
-                const isCorrect = practicingBookmark.question.correctAnswerIndices.includes(i);
-                const showFeedback = practiceAnswer !== null;
-                let btnStyles = darkMode ? 'border-slate-700 bg-slate-900/50 text-slate-300' : 'border-slate-100 bg-slate-50/50 text-slate-600';
-                if (showFeedback) {
-                  if (isCorrect) btnStyles = 'border-green-500 bg-green-500/10 text-green-500 font-bold';
-                  else if (isSelected) btnStyles = 'border-red-500 bg-red-500/10 text-red-500 font-bold';
-                  else btnStyles = 'opacity-30 border-slate-700';
-                } else { btnStyles += ' hover:border-indigo-500'; }
-                return (
-                  <button key={i} disabled={showFeedback} onClick={() => setPracticeAnswer(i)} className={`w-full p-5 rounded-2xl border-2 text-left flex items-center transition-all ${btnStyles}`}>
-                    <span className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs mr-4 font-black ${isSelected ? 'bg-indigo-600 text-white' : (darkMode ? 'bg-slate-700' : 'bg-slate-200')}`}>{String.fromCharCode(65 + i)}</span>
-                    <span className="flex-1">{renderFormattedText(opt)}</span>
-                  </button>
-                );
-              })}
-            </div>
-            {practiceAnswer !== null && (
-              <div className="mt-8 animate-in slide-in-from-top-4">
-                <div className="bg-slate-900 text-white p-8 rounded-3xl">
-                  <h5 className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-3 flex items-center"><ICONS.BookOpen className="w-3 h-3 mr-2" />Explanation</h5>
-                  <p className="text-slate-300 text-lg font-medium leading-relaxed italic">{renderFormattedText(practicingBookmark.question.explanation)}</p>
-                </div>
-              </div>
-            )}
+            <div className="space-y-4">{practicingBookmark.question.options.map((opt, i) => { const isSelected = practiceAnswer === i; const isCorrect = practicingBookmark.question.correctAnswerIndices.includes(i); const showFeedback = practiceAnswer !== null; let bS = darkMode ? 'border-slate-700 bg-slate-900/50 text-slate-300' : 'border-slate-100 bg-slate-50/50 text-slate-600'; if (showFeedback) { if (isCorrect) bS = 'border-green-500 bg-green-500/10 text-green-500 font-bold'; else if (isSelected) bS = 'border-red-500 bg-red-500/10 text-red-500 font-bold'; else bS = 'opacity-30 border-slate-700'; } return (<button key={i} disabled={showFeedback} onClick={() => setPracticeAnswer(i)} className={`w-full p-5 rounded-2xl border-2 text-left flex items-center transition-all ${bS}`}><span className={`w-8 h-8 rounded-lg flex items-center justify-center text-xs mr-4 font-black ${isSelected ? 'bg-indigo-600 text-white' : (darkMode ? 'bg-slate-700' : 'bg-slate-200')}`}>{String.fromCharCode(65 + i)}</span><span className="flex-1">{renderFormattedText(opt)}</span></button>); })}</div>
+            {practiceAnswer !== null && (<div className="mt-8 animate-in slide-in-from-top-4"><div className="bg-slate-900 text-white p-8 rounded-3xl"><h5 className="text-[10px] font-black text-indigo-400 uppercase tracking-widest mb-3 flex items-center"><ICONS.BookOpen className="w-3 h-3 mr-2" />Explanation</h5><p className="text-slate-300 text-lg font-medium leading-relaxed italic">{renderFormattedText(practicingBookmark.question.explanation)}</p></div></div>)}
           </div>
         </div>
       )}

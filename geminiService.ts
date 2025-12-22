@@ -1,6 +1,6 @@
 
 import { GoogleGenAI, Type } from "@google/genai";
-import { Question, Difficulty, QuestionSource } from "./types";
+import { Question, Difficulty, QuestionSource, QuestionFormat } from "./types";
 
 // Always use named parameter for apiKey and source it directly from process.env.API_KEY
 const ai = new GoogleGenAI({ apiKey: process.env.API_KEY });
@@ -10,6 +10,7 @@ export const generateQuizQuestions = async (
   difficulty: Difficulty,
   numQuestions: number,
   source: QuestionSource = 'highlights',
+  format: QuestionFormat = QuestionFormat.STANDARD,
   targetPage?: number
 ): Promise<Question[]> => {
   const model = "gemini-3-flash-preview";
@@ -37,11 +38,78 @@ export const generateQuizQuestions = async (
   
   const instructionFull = "Analyze the entire content of the provided PDF page images. Create comprehensive questions based on all text, images, and data visible, regardless of highlighting.";
   
+  const formatInstructions: Record<QuestionFormat, string> = {
+    [QuestionFormat.STANDARD]: "Generate standard multiple-choice questions.",
+    [QuestionFormat.ASSERTION_REASON]: `
+      Generate "Assertion-Reason" type questions. 
+      The question text must follow this exact format with AN EMPTY LINE between components:
+      "Assertion A: [Statement]
+      
+      Reason R: [Explanation]
+      
+      In the light of the above statements, choose the correct answer from the options given below:"
+      Ensure Assertion A and Reason R are on separate lines with a blank line in between.
+      Options must strictly be:
+      0: Both A and R are true and R is the correct explanation of A.
+      1: Both A and R are true but R is NOT the correct explanation of A.
+      2: A is true but R is false.
+      3: A is false but R is true.
+    `,
+    [QuestionFormat.MATCH_LIST]: `
+      Generate "Match List" type questions.
+      The question text must present two lists in a clear tabular format:
+      "Match List - I with List - II.
+      (A) [Item 1] (I) [Desc 1]
+      (B) [Item 2] (II) [Desc 2]
+      (C) [Item 3] (III) [Desc 3]
+      (D) [Item 4] (IV) [Desc 4]
+      
+      Choose the correct answer from the options given below:"
+      Each pair MUST be on its own line.
+      Options should present combinations like "(A)-(III), (B)-(I), (C)-(IV), (D)-(II)".
+    `,
+    [QuestionFormat.STATEMENT]: `
+      Generate "Statement I and II" type questions.
+      The question text must follow this format with AN EMPTY LINE between components:
+      "Statement I: [First Statement]
+      
+      Statement II: [Second Statement]
+      
+      In the light of the above statements, choose the most appropriate answer from the options given below:"
+      Ensure Statement I and Statement II are on separate lines with a blank line in between.
+      Options must strictly be:
+      0: Both Statement I and Statement II are true
+      1: Both Statement I and Statement II are false
+      2: Statement I is true but Statement II is false
+      3: Statement I is false but Statement II is true
+    `,
+    [QuestionFormat.MULTI_STATEMENT]: `
+      Generate "Multi-Statement Evaluation" type questions.
+      The question text must follow this format with EMPTY LINES between statements:
+      "Evaluate the following statements for their correctness:
+      
+      (A) [Statement A]
+      
+      (B) [Statement B]
+      
+      (C) [Statement C]
+      
+      (D) [Statement D]
+      
+      (E) [Statement E]
+      
+      Choose the correct answer from the options given below:"
+      Ensure each statement letter (A-E) starts on a new line with an empty line before and after.
+      Options should be combinations like "(A), (C) and (E) Only" or "(B) and (D) Only".
+    `,
+    [QuestionFormat.MIXTURE]: "Randomly select and mix Standard, Assertion-Reason, Match List, Statement I & II, and Multi-Statement formats throughout the generated quiz. Adhere to the spacing and formatting rules for each type."
+  };
+
   const visualAnalysisInstruction = `
     VISUAL STRUCTURE & DIAGRAM ANALYSIS:
-    - You must actively look for chemical structural formulas, skeletal structures, Lewis structures, complex ions (e.g., [Fe(H2O)5 NO]2+), and diagrams in the images.
-    - If such a structure is visible (especially if highlighted), generate questions that require analyzing its visual properties (e.g., "Identify the ligands in the complex shown on page X", "What is the oxidation state of the central metal in this highlighted structure?").
-    - Ensure all chemical formulas and ions in your response follow standard scientific notation (e.g., H2O, [Fe(CN)6]3-).
+    - You MUST identify chemical structural formulas, skeletal structures, Lewis structures, and complex ions.
+    - IMPORTANT: Ensure chemical formulas and ions use proper caret notation for charges and standard notation for atoms so they can be parsed (e.g., [Fe(H2O)5 NO]^2+, MnO4^-, H2O).
+    - If a visual structure is highlighted, generate a question specifically about its properties.
   `;
 
   const pageContext = targetPage ? `Focus EXCLUSIVELY on Page ${targetPage}. Do not use info from any other pages.` : "";
@@ -51,6 +119,7 @@ export const generateQuizQuestions = async (
     Analyze the provided images.
     ${source === 'highlights' ? instructionHighlights : instructionFull}
     ${visualAnalysisInstruction}
+    ${formatInstructions[format]}
     ${pageContext}
     The difficulty should be ${difficulty}.
     Create exactly ${numQuestions} questions.
@@ -108,7 +177,6 @@ export const generateQuizQuestions = async (
       }
     });
 
-    // Extract text output from GenerateContentResponse using the .text property
     const text = response.text || "[]";
     return JSON.parse(text);
   } catch (error) {
